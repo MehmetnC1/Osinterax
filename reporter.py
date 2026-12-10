@@ -90,7 +90,7 @@ def generate_summary_report(report: OSINTReport) -> str:
         return "\n".join(lines)
 
     lines.append("--- Kaynaklar ---")
-    for category in ("email", "username", "phone", "search", "removal"):
+    for category in ("email", "username", "phone", "search"):
         sources = report.findings.get(category)
         if not sources:
             continue
@@ -107,15 +107,6 @@ def generate_summary_report(report: OSINTReport) -> str:
                 lines.append(f"  x {source}: hata ({info.get('error')})")
         lines.append("")
 
-    lines.append("--- Gizlilik Riskleri ---")
-    for risk in report.privacy_risks:
-        lines.append(f"  ! {risk}")
-    lines.append("")
-
-    lines.append("--- Kaldirma Rehberi ---")
-    for g in report.removal_guidance:
-        lines.append(f"  {g}")
-    lines.append("")
     lines.append("=" * 64)
     return "\n".join(lines)
 

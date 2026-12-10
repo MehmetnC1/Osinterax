@@ -74,6 +74,11 @@ def maybe_name_query(text: str) -> Optional[str]:
     return None
 
 
+def _is_question(text: str) -> bool:
+    t = text.lower()
+    return "?" in t or any(h in t for h in _FOLLOWUP_HINTS)
+
+
 def infer_type(target: str) -> str:
     t = target.strip()
     if "@" in t:
@@ -92,6 +97,8 @@ class LlmAgent:
         self.osint = OsintAgent()
         self.history: list = []
         self.last_report: Optional[OSINTReport] = None
+        self.name_base: Optional[str] = None
+        self.name_clues: list = []
 
     # ------------------------------------------------------------------ #
     async def plan(self, user_text: str) -> dict:
@@ -103,18 +110,32 @@ class LlmAgent:
             num_predict=200,
         )
         plan = self._parse_plan(raw)
-        # Never let the planner collapse a full person name into a handle.
-        name_target = maybe_name_query(user_text)
-        if name_target:
-            plan["action"] = "scan"
-            plan["target"] = name_target
-            plan["target_type"] = "name"
-        # If the model says "followup" but there is no prior scan yet, and a
-        # target is present, promote it to a fresh scan.
-        if plan["action"] == "followup" and self.last_report is None and plan.get("target"):
-            plan["action"] = "scan"
-            if plan.get("target_type") is None:
-                plan["target_type"] = infer_type(plan["target"])
+
+        if self.name_base and not _is_question(user_text):
+            # A non-question message while a name is open is treated as a
+            # narrowing clue: combine it with the remembered name.
+            clue = user_text.strip()
+            plan = {
+                "action": "scan",
+                "target": " ".join([self.name_base] + self.name_clues + [clue]),
+                "target_type": "name",
+                "reason": "narrow",
+            }
+            self.name_clues.append(clue)
+        else:
+            # Never let the planner collapse a full person name into a handle.
+            name_target = maybe_name_query(user_text)
+            if name_target:
+                plan["action"] = "scan"
+                plan["target"] = name_target
+                plan["target_type"] = "name"
+                plan["reason"] = "name"
+            # If the model says "followup" but there is no prior scan yet, and a
+            # target is present, promote it to a fresh scan.
+            if plan["action"] == "followup" and self.last_report is None and plan.get("target"):
+                plan["action"] = "scan"
+                if plan.get("target_type") is None:
+                    plan["target_type"] = infer_type(plan["target"])
         return plan
 
     @staticmethod
@@ -155,6 +176,13 @@ class LlmAgent:
         if plan.get("action") != "scan" or not plan.get("target"):
             return None
         ttype = plan.get("target_type") or infer_type(plan["target"])
+        if ttype == "name":
+            if plan.get("reason") != "narrow":
+                self.name_base = plan["target"]
+                self.name_clues = []
+        else:
+            self.name_base = None
+            self.name_clues = []
         report = await self.osint.process_identifier(plan["target"], ttype)
         self.last_report = report
         return report
@@ -178,6 +206,8 @@ class LlmAgent:
     def reset(self) -> None:
         self.history = []
         self.last_report = None
+        self.name_base = None
+        self.name_clues = []
 
     def save_last_report(self, path: str) -> bool:
         if self.last_report is None:

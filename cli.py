@@ -6,7 +6,7 @@ Modes:
     ./osinterax email  someone@example.com --save r.json
 
     # LLM agent (one-shot)
-    ./osinterax agent "octocat hakkinda osint yap ve nereden sildirebilecegimi soyle"
+    ./osinterax agent "octocat hakkinda bilgi topla"
 
     # LLM agent (interactive REPL)
     ./osinterax agent

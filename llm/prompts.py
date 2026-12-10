@@ -40,7 +40,8 @@ KESIN KURALLAR:
   kaynak sanma. Tum arama sonuclarini yalnizca [serpapi] olarak etiketle.
 - Eger identifier_type "name" ise: TEK bir kisiyi secip kesinlestirme. Bulunan tum
   adaylari (baslik + link) ayri ayri listele ve kullaniciya hangisinin dogru kisi
-  oldugunu sor. Adaylari tek bir profile birlestirme.
+  oldugunu sor. Adaylari tek bir profile birlestirme. Birden fazla aday varsa sehir,
+  meslek, sirket veya sosyal medya hesabi gibi ek bilgi isteyerek daraltma oner.
 - Gizlilik riski veya veri kaldirma/opt-out onerisi YAZMA.
 
 Cikti bicimi (Markdown, Turkce):
@@ -143,7 +144,8 @@ def build_synth_messages(user_text: str, report: OSINTReport, history: List[dict
         note = (
             "\n\nNOT: Bu bir ISIM aramasidir. Tek bir kisiyi secip kesinlestirme; "
             "bulunan tum adaylari (baslik + link) ayri ayri listele ve kullaniciya "
-            "hangisinin dogru kisi oldugunu sor."
+            "hangisinin dogru kisi oldugunu sor. Birden fazla aday varsa sehir, "
+            "meslek, sirket veya hesap gibi ek bilgi isteyerek daraltmayi oner."
         )
     msgs = [{"role": "system", "content": SYNTH_SYSTEM}]
     msgs += _history(history)
