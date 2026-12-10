@@ -288,7 +288,7 @@ async def agent_repl() -> None:
     console.print(agent_banner())
     console.print("[dim]Interaktif mod. ':help' komutlar, ':quit' cikis.[/dim]")
     agent = LlmAgent()
-    prompt = f"[bold cyan]{PROMPT_ICON} osint>[/bold cyan] "
+    prompt = f"[bold cyan]{PROMPT_ICON} osinterax>[/bold cyan] "
     while True:
         try:
             text = await asyncio.to_thread(console.input, prompt)
