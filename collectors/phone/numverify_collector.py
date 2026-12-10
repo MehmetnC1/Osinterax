@@ -1,4 +1,8 @@
-"""Numverify collector - phone validation, carrier and location lookup."""
+"""Numverify (APILayer) collector - phone validation, carrier and location.
+
+APILayer's current auth uses the `apikey` header against
+https://api.apilayer.net/numverify/validate
+"""
 
 from typing import Optional
 
@@ -16,16 +20,14 @@ async def collect(phone: str, client: Optional[httpx.AsyncClient] = None) -> Col
             error="NUMVERIFY_API_KEY not set", duration_ms=timer.elapsed_ms(),
         )
 
-    params = {
-        "access_key": settings.numverify_key,
-        "number": phone,
-        "format": 1,
-    }
+    headers = {"apikey": settings.numverify_key}
+    params = {"number": phone}
     owns_client = client is None
     client = client or httpx.AsyncClient()
     try:
         resp = await client.get(
-            settings.numverify_base_url, params=params, timeout=settings.request_timeout
+            settings.numverify_base_url, params=params, headers=headers,
+            timeout=settings.request_timeout,
         )
         if resp.status_code != 200:
             return CollectorResult(
@@ -33,12 +35,12 @@ async def collect(phone: str, client: Optional[httpx.AsyncClient] = None) -> Col
                 error=f"http {resp.status_code}", duration_ms=timer.elapsed_ms(),
             )
         d = resp.json()
-        if d.get("success") is False:
+        if d.get("success") is False or d.get("error"):
             err = d.get("error", {})
+            info = err.get("info") if isinstance(err, dict) else str(err)
             return CollectorResult(
                 source="numverify", category="phone", status="error",
-                error=f"{err.get('type', 'error')}: {err.get('info', '')}".strip(),
-                duration_ms=timer.elapsed_ms(),
+                error=(info or "numverify error"), duration_ms=timer.elapsed_ms(),
             )
         return CollectorResult(
             source="numverify", category="phone",
@@ -46,7 +48,6 @@ async def collect(phone: str, client: Optional[httpx.AsyncClient] = None) -> Col
             data={
                 "valid": d.get("valid"),
                 "number": d.get("number"),
-                "local_format": d.get("local_format"),
                 "international_format": d.get("international_format"),
                 "country_name": d.get("country_name"),
                 "location": d.get("location"),

@@ -1,0 +1,130 @@
+"""Hybrid LLM agent: deterministic data collection + LLM plan/synthesis.
+
+Flow per user turn:
+    1. plan()      -> LLM turns the message into a small JSON plan
+    2. execute()   -> deterministic OsintAgent runs the real collectors
+    3. respond()   -> LLM writes a grounded Turkish report from tool output
+"""
+
+import json
+import re
+from typing import AsyncIterator, Optional
+
+from config import settings
+from agent import OsintAgent
+from reporter import OSINTReport
+from llm.ollama_client import OllamaClient
+from llm.prompts import (
+    build_planner_messages,
+    build_synth_messages,
+    build_chat_messages,
+)
+
+VALID_TYPES = {"username", "email", "phone", "name"}
+
+
+def infer_type(target: str) -> str:
+    t = target.strip()
+    if "@" in t:
+        return "email"
+    digits = sum(c.isdigit() for c in t)
+    if t.startswith("+") or (digits and digits / max(len(t), 1) >= 0.4):
+        return "phone"
+    if " " in t and all(c.isalpha() or c.isspace() for c in t):
+        return "name"
+    return "username"
+
+
+class LlmAgent:
+    def __init__(self) -> None:
+        self.client = OllamaClient()
+        self.osint = OsintAgent()
+        self.history: list = []
+        self.last_report: Optional[OSINTReport] = None
+
+    # ------------------------------------------------------------------ #
+    async def plan(self, user_text: str) -> dict:
+        raw = await self.client.chat(
+            settings.planner_model,
+            build_planner_messages(user_text, self.history),
+            fmt="json",
+            temperature=0.0,
+            num_predict=200,
+        )
+        plan = self._parse_plan(raw)
+        # If the model says "followup" but there is no prior scan yet, and a
+        # target is present, promote it to a fresh scan.
+        if plan["action"] == "followup" and self.last_report is None and plan.get("target"):
+            plan["action"] = "scan"
+            if plan.get("target_type") is None:
+                plan["target_type"] = infer_type(plan["target"])
+        return plan
+
+    @staticmethod
+    def _parse_plan(raw: str) -> dict:
+        obj = {}
+        try:
+            obj = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            match = re.search(r"\{.*\}", raw, re.S)
+            if match:
+                try:
+                    obj = json.loads(match.group(0))
+                except Exception:  # noqa: BLE001
+                    obj = {}
+
+        action = str(obj.get("action", "")).strip().lower()
+        if action not in ("scan", "followup", "chat"):
+            if any(k in action for k in ("osint", "scan", "tarama", "topla", "araştır", "arastir")):
+                action = "scan"
+            else:
+                action = "chat"
+
+        target = obj.get("target")
+        target = target.strip() if isinstance(target, str) and target.strip() else None
+
+        ttype = obj.get("target_type")
+        if ttype not in VALID_TYPES:
+            ttype = None
+        if action == "scan" and target and ttype is None:
+            ttype = infer_type(target)
+
+        return {"action": action, "target": target, "target_type": ttype,
+                "reason": obj.get("reason", "")}
+
+    # ------------------------------------------------------------------ #
+    async def execute(self, plan: dict) -> Optional[OSINTReport]:
+        """Run the deterministic OSINT pipeline for scan plans."""
+        if plan.get("action") != "scan" or not plan.get("target"):
+            return None
+        ttype = plan.get("target_type") or infer_type(plan["target"])
+        report = await self.osint.process_identifier(plan["target"], ttype)
+        self.last_report = report
+        return report
+
+    # ------------------------------------------------------------------ #
+    async def respond(self, user_text: str, plan: dict) -> AsyncIterator[str]:
+        """Stream the grounded Turkish answer."""
+        if self.last_report is not None and plan.get("action") in ("scan", "followup"):
+            messages = build_synth_messages(user_text, self.last_report, self.history)
+        else:
+            messages = build_chat_messages(user_text, self.history)
+
+        collected = []
+        async for chunk in self.client.chat_stream(settings.synth_model, messages):
+            collected.append(chunk)
+            yield chunk
+        self.history.append({"role": "user", "content": user_text})
+        self.history.append({"role": "assistant", "content": "".join(collected)})
+
+    # ------------------------------------------------------------------ #
+    def reset(self) -> None:
+        self.history = []
+        self.last_report = None
+
+    def save_last_report(self, path: str) -> bool:
+        if self.last_report is None:
+            return False
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(self.last_report.to_json())
+        return True

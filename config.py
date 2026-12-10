@@ -41,9 +41,18 @@ class Settings:
     maigret_timeout: int = field(default_factory=lambda: int(os.getenv("MAIGRET_TIMEOUT", "15")))
     maigret_top_sites: int = field(default_factory=lambda: int(os.getenv("MAIGRET_TOP_SITES", "15")))
     numverify_base_url: str = field(
-        default_factory=lambda: os.getenv("NUMVERIFY_BASE_URL", "https://apilayer.net/api/validate")
+        default_factory=lambda: os.getenv("NUMVERIFY_BASE_URL", "https://api.apilayer.net/numverify/validate")
     )
     enable_ghunt: bool = field(default_factory=lambda: _env_bool("ENABLE_GHUNT", False))
+
+    # --- Local LLM (Ollama) ---
+    ollama_host: str = field(default_factory=lambda: os.getenv("OLLAMA_HOST", "http://127.0.0.1:11435"))
+    planner_model: str = field(default_factory=lambda: os.getenv("PLANNER_MODEL", "qwen2.5-coder:7b"))
+    synth_model: str = field(default_factory=lambda: os.getenv("SYNTH_MODEL", "qwen2.5-coder:7b"))
+    llm_temperature: float = field(default_factory=lambda: float(os.getenv("LLM_TEMPERATURE", "0.2")))
+    llm_num_ctx: int = field(default_factory=lambda: int(os.getenv("LLM_NUM_CTX", "4096")))
+    llm_timeout: float = field(default_factory=lambda: float(os.getenv("LLM_TIMEOUT", "240")))
+    ollama_autostart: bool = field(default_factory=lambda: _env_bool("OLLAMA_AUTOSTART", True))
 
     def has_emailrep(self) -> bool:
         return bool(self.emailrep_key.strip())
