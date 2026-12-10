@@ -59,11 +59,13 @@ STATUS_STYLE = {
 # Shared rendering
 # ====================================================================== #
 def banner() -> Panel:
-    text = Text()
-    text.append("Osinterax", style="bold cyan")
-    text.append("  Kisi Odakli OSINT  ", style="white")
-    text.append("v0.3.0", style="dim")
-    return Panel(text, border_style="cyan", padding=(0, 1))
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(justify="center")
+    grid.add_column(justify="left", vertical="middle")
+    name = Text("Osinterax", style="bold cyan")
+    name.append("\nKisi Odakli OSINT", style="white")
+    grid.add_row(logo_text("cyan"), name)
+    return Panel(grid, border_style="cyan", padding=(0, 1))
 
 
 def _source_row(source: str, info: dict):
@@ -196,14 +198,29 @@ def scan_main(argv) -> None:
 
 
 # ====================================================================== #
-# LLM agent mode
+# Branding / icon
 # ====================================================================== #
+ICON_LINES = ["  ·   │   ·", "────  ◉  ────", "  ·   │   ·"]
+PROMPT_ICON = "◉"
+
+
+def logo_text(style: str = "cyan") -> Text:
+    return Text("\n".join(ICON_LINES), style=style)
+
+
 def agent_banner() -> Panel:
-    text = Text()
-    text.append("Osinterax AGENT", style="bold cyan")
-    text.append("  (local LLM)  ", style="white")
-    text.append(f"plan/sentez: {settings.planner_model}", style="dim")
-    return Panel(text, border_style="cyan", padding=(0, 1))
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(justify="center")
+    grid.add_column(justify="left", vertical="middle")
+    name = Text("Osinterax", style="bold cyan")
+    name.append("\nAGENT", style="bold white")
+    grid.add_row(logo_text("cyan"), name)
+    return Panel(grid, border_style="cyan", padding=(0, 1))
+
+
+def prompt_icon() -> Text:
+    return Text(f"{PROMPT_ICON} ", style="bold cyan")
+
 
 
 async def _agent_turn(agent, text: str) -> None:
@@ -266,9 +283,10 @@ async def agent_repl() -> None:
     console.print(agent_banner())
     console.print("[dim]Interaktif mod. ':help' komutlar, ':quit' cikis.[/dim]")
     agent = LlmAgent()
+    prompt = f"[bold cyan]{PROMPT_ICON} osint>[/bold cyan] "
     while True:
         try:
-            text = await asyncio.to_thread(console.input, "[bold cyan]osint>[/bold cyan] ")
+            text = await asyncio.to_thread(console.input, prompt)
         except (EOFError, KeyboardInterrupt):
             console.print("\n[dim]Cikiliyor.[/dim]")
             break
