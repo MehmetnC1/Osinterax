@@ -1,5 +1,13 @@
-fastapi
-uvicorn[standard]
-pydantic
-httpx
-python-dotenv
+# Core API / HTTP
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pydantic>=2.0
+httpx>=0.27
+
+# OSINT engines (CLI tools wrapped by collectors)
+holehe>=1.61
+maigret>=0.6.7
+
+# Optional external binaries (install separately, collectors skip if absent):
+#   - phoneinfoga (Go): https://github.com/sundowndev/phoneinfoga
+#   - ghunt (Google cookies): https://github.com/mxrch/GHunt

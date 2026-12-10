@@ -1,65 +1,43 @@
+"""Osinterax HTTP API (FastAPI)."""
+
+from typing import Literal
+
+import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, validator
-from typing import Literal
-from agent import OsintAgent
-import httpx
+from pydantic import BaseModel
 
-app = FastAPI(title="Osinterax - Person OSINT", version="0.1.0")
+from agent import OsintAgent
+
+app = FastAPI(title="Osinterax - Person OSINT", version="0.2.0")
 agent = OsintAgent()
 
 
 class PersonIdentifier(BaseModel):
     value: str
-    identifier_type: Literal["username", "email", "name", "phone"] = "username"
-
-    @validator("value")
-    def validate_value(cls, v: str):
-        v = v.strip()
-        if not v:
-            raise ValueError("Identifier cannot be empty")
-        return v
-
-    model_config = {"protected_namespaces": ()}
+    identifier_type: Literal["username", "email", "phone", "name"] = "username"
 
 
 @app.get("/")
 async def root():
-    return {"message": "Osinterax Person OSINT API", "version": "0.1.0"}
+    return {"service": "Osinterax Person OSINT", "version": "0.2.0"}
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
 @app.post("/analyze/")
 async def analyze(payload: PersonIdentifier):
-    """Analyze a personal identifier and generate OSINT report."""
+    value = payload.value.strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="identifier value cannot be empty")
     try:
-        async with httpx.AsyncClient() as client:
-            report = await agent.process_identifier(
-                identifier=payload.value,
-                identifier_type=payload.identifier_type,
-                client=client
-            )
-
-        return JSONResponse(content={
-            "status": report.status,
-            "identifier": report.identifier,
-            "identifier_type": report.identifier_type,
-            "confidence": report.confidence,
-            "sources_checked": report.sources_checked,
-            "findings_summary": {
-                "breaches": len(report.findings.get("breach_info", {}).get("breaches", []))
-                if "breach_info" in report.findings else 0,
-                "username_profiles": len(
-                    report.findings.get("username_profiles", {}).get("profiles", [])
-                    if isinstance(report.findings.get("username_profiles"), dict) else 0
-                ),
-                "data_brokers_checked": True,
-            },
-            "privacy_risks_count": len(report.privacy_risks),
-            "removal_guidance_count": len(report.removal_guidance),
-        })
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Analysis error: {str(e)}")
+        report = await agent.process_identifier(value, payload.identifier_type)
+        return JSONResponse(content=report.to_dict())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"analysis error: {exc}")
 
 
 if __name__ == "__main__":
