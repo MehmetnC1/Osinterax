@@ -16,7 +16,6 @@ import argparse
 import asyncio
 import sys
 import time
-from typing import Optional
 
 from rich import box
 from rich.console import Console
@@ -38,14 +37,12 @@ EXPECTED = {
     "phone": ["numverify", "phoneinfoga", "serpapi"],
     "name": ["serpapi"],
 }
-REMOVAL = ["justdeleteme", "databroker"]
 
 CATEGORY_TITLES = {
     "email": "E-posta",
     "username": "Kullanici Adi",
     "phone": "Telefon",
     "search": "Web Aramasi",
-    "removal": "Veri Kaldirma",
 }
 
 STATUS_STYLE = {
@@ -125,7 +122,7 @@ def render_report(report: OSINTReport, elapsed: float) -> None:
                             title="Gecersiz girdi", border_style="red"))
         return
 
-    for category in ("email", "username", "phone", "search", "removal"):
+    for category in ("email", "username", "phone", "search"):
         sources = report.findings.get(category)
         if not sources:
             continue
@@ -138,22 +135,9 @@ def render_report(report: OSINTReport, elapsed: float) -> None:
             table.add_row(*_source_row(source, info))
         console.print(table)
 
-    risks = Text()
-    for r in report.privacy_risks:
-        risks.append("  ! ", style="bold red")
-        risks.append(r + "\n")
-    console.print(Panel(risks or Text("Risk tespit edilmedi"),
-                        title="[bold red]Gizlilik Riskleri[/bold red]", border_style="red"))
-
-    removal = Text()
-    for line in report.removal_guidance:
-        removal.append(line + "\n")
-    console.print(Panel(removal, title="[bold green]Kaldirma Rehberi[/bold green]",
-                        border_style="green", subtitle="Verilerini kaldirmak icin"))
-
 
 async def run_scan(target: str, id_type: str):
-    labels = list(EXPECTED.get(id_type, [])) + REMOVAL
+    labels = list(EXPECTED.get(id_type, []))
     view = ProgressView(labels)
     agent = OsintAgent()
     start = time.perf_counter()
@@ -234,15 +218,13 @@ def prompt_icon() -> Text:
 
 
 
-async def _agent_turn(agent, text: str, plan: Optional[dict] = None,
-                      display: Optional[str] = None) -> None:
+async def _agent_turn(agent, text: str) -> None:
     from llm.ollama_client import LLMError
 
-    console.print(f"\n[bold cyan]Sen>[/bold cyan] {display or text}")
+    console.print(f"\n[bold cyan]Sen>[/bold cyan] {text}")
     try:
-        if plan is None:
-            with console.status("[cyan]Planlaniyor...[/cyan]", spinner="dots"):
-                plan = await agent.plan(text)
+        with console.status("[cyan]Planlaniyor...[/cyan]", spinner="dots"):
+            plan = await agent.plan(text)
 
         report = None
         if plan["action"] == "scan":
@@ -279,82 +261,24 @@ async def agent_oneshot(query: str) -> None:
 def _help() -> None:
     console.print(Panel(
         "[bold]Komutlar[/bold]\n"
-        "  :menu         tur secim menusu (username/email/phone/name)\n"
         "  :save DOSYA   son taramayi JSON olarak kaydet\n"
         "  :new          oturumu/gecmisi sifirla\n"
         "  :help         bu yardim\n"
         "  :quit         cikis\n\n"
         "[bold]Ornekler[/bold]\n"
-        "  octocat kullanicisi hakkinda osint yap ve nereden sildirebilecegimi soyle\n"
+        "  octocat kullanicisi hakkinda bilgi topla\n"
         "  test@example.com e-postasini tara\n"
-        "  +14158586273 numarasini incele",
+        "  +14158586273 numarasini incele\n"
+        "  John Doe ismini arastir (adaylari listeler)",
         title="Yardim", border_style="cyan"))
-
-
-TYPE_OPTIONS = [
-    ("1", "username", "Kullanici adi", "Kullanici adi (orn. octocat)"),
-    ("2", "email", "E-posta / Gmail", "E-posta veya Gmail adresi"),
-    ("3", "phone", "Telefon numarasi", "Telefon numarasi (orn. +14158586273)"),
-    ("4", "name", "Ad Soyad", "Ad Soyad (orn. John Doe)"),
-]
-
-
-def _type_menu() -> Optional[object]:
-    body = Text()
-    body.append("Ne taramak istersin?\n\n", style="bold")
-    for key, _ttype, label, _hint in TYPE_OPTIONS:
-        body.append(f"  {key}) ", style="bold cyan")
-        body.append(f"{label}\n", style="white")
-    body.append("  0) ", style="bold cyan")
-    body.append("Serbest metin (ajan tipi kendi anlar)\n", style="dim")
-    body.append("  q) ", style="bold cyan")
-    body.append("Cikis", style="dim")
-    console.print(Panel(body, title="Tarama turu", border_style="cyan", padding=(0, 1)))
-    while True:
-        try:
-            choice = console.input("[bold cyan]Secim[/bold cyan] > ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            return None
-        if choice in ("q", ":quit", "quit", "exit"):
-            return "quit"
-        if choice in ("0", ""):
-            return None
-        for key, ttype, _label, hint in TYPE_OPTIONS:
-            if choice == key or choice == ttype:
-                try:
-                    value = console.input(f"[cyan]{hint}>[/cyan] ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    return None
-                if not value:
-                    console.print("[yellow]Deger bos, iptal.[/yellow]")
-                    return None
-                return (ttype, value)
-        console.print("[yellow]Gecersiz secim (1-4, 0 veya q).[/yellow]")
-
-
-async def _menu_scan(agent) -> bool:
-    """Show the type menu and run a typed scan. Returns True to quit."""
-    picked = await asyncio.to_thread(_type_menu)
-    if picked == "quit":
-        return True
-    if not picked:
-        return False
-    ttype, value = picked
-    plan = {"action": "scan", "target": value, "target_type": ttype, "reason": "menu"}
-    user_text = f"{value} ({ttype}) icin osint taramasi yap ve raporla"
-    await _agent_turn(agent, user_text, plan=plan, display=f"{value} ({ttype})")
-    return False
 
 
 async def agent_repl() -> None:
     from llm.agent import LlmAgent
 
     console.print(agent_banner())
-    console.print("[dim]Interaktif mod. ':menu' tur secimi, ':help' komutlar, ':quit' cikis.[/dim]")
+    console.print("[dim]Interaktif mod. ':help' komutlar, ':quit' cikis.[/dim]")
     agent = LlmAgent()
-    if await _menu_scan(agent):
-        console.print("[dim]Gorusuruz.[/dim]")
-        return
     prompt = (
         f"[bold cyan]{PROMPT_ICON} osinterax[/bold cyan]"
         "[dim] / scanning[/dim]"
@@ -374,11 +298,6 @@ async def agent_repl() -> None:
             break
         if text in (":help", ":h"):
             _help()
-            continue
-        if text in (":menu", ":m"):
-            if await _menu_scan(agent):
-                console.print("[dim]Gorusuruz.[/dim]")
-                break
             continue
         if text in (":new", ":reset"):
             agent.reset()

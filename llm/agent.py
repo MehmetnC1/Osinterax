@@ -22,6 +22,57 @@ from llm.prompts import (
 
 VALID_TYPES = {"username", "email", "phone", "name"}
 
+_NAME_HINTS = ("isim", "ismi", "ismini", "adı", "adi", "adını", "adini",
+               "adlı", "adli", "isimli", "kişi", "kisi", "kim")
+_USERNAME_HINTS = ("kullanici", "kullanıcı", "username", "hesap", "profil", "profile")
+_FOLLOWUP_HINTS = ("hakkinda", "hakkında", "daha", "fazla", "risk", "neden",
+                   "nasil", "nasıl", "nerede", "peki", "ayrica", "ayrıca",
+                   "detay", "baska", "başka", "kim bu")
+_STOPWORDS = {
+    "ismini", "ismi", "isim", "adi", "adı", "adini", "adını", "adlı", "adli",
+    "isimli", "arastir", "araştır", "araştir", "bul", "hakkinda", "hakkında",
+    "hakkındaki", "hakkindaki", "kisi", "kişi", "kisiye", "kişiye", "kisiyi",
+    "kişiyi", "kisinin", "kişinin", "kisiyle", "kişiyle", "bilgi",
+    "topla", "toplarmisin", "tara", "incele", "kim", "nedir", "bu", "bir",
+    "ve", "icin", "için", "who", "is", "the", "about", "info", "information",
+    "search", "bul",
+}
+
+
+def _extract_name_target(text: str) -> Optional[str]:
+    parts = []
+    for tok in re.split(r"\s+", text.strip()):
+        clean = tok.strip(".,!?;:\"'()[]").lower()
+        if not clean or clean in _STOPWORDS:
+            continue
+        if "@" in clean or any(ch.isdigit() for ch in clean):
+            continue
+        if not any(ch.isalpha() for ch in clean):
+            continue
+        parts.append(tok.strip(".,!?;:\"'()[]"))
+    return " ".join(parts) if len(parts) >= 1 else None
+
+
+def maybe_name_query(text: str) -> Optional[str]:
+    """Detect a person-name search so the planner does not collapse it to a handle."""
+    if not text or "@" in text or any(c.isdigit() for c in text):
+        return None
+    low = text.lower()
+    if any(h in low for h in _USERNAME_HINTS):
+        return None
+    name = _extract_name_target(text)
+    if not name:
+        return None
+    toks = name.split()
+    has_hint = any(h in low for h in _NAME_HINTS)
+    has_cap = any(t[:1].isupper() for t in toks)
+    followupish = any(h in low for h in _FOLLOWUP_HINTS)
+    if has_hint and not followupish:
+        return name
+    if has_cap and len(toks) >= 2:
+        return name
+    return None
+
 
 def infer_type(target: str) -> str:
     t = target.strip()
@@ -52,6 +103,12 @@ class LlmAgent:
             num_predict=200,
         )
         plan = self._parse_plan(raw)
+        # Never let the planner collapse a full person name into a handle.
+        name_target = maybe_name_query(user_text)
+        if name_target:
+            plan["action"] = "scan"
+            plan["target"] = name_target
+            plan["target_type"] = "name"
         # If the model says "followup" but there is no prior scan yet, and a
         # target is present, promote it to a fresh scan.
         if plan["action"] == "followup" and self.last_report is None and plan.get("target"):

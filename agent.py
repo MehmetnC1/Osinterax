@@ -35,6 +35,7 @@ class OsintAgent:
         identifier_type: str = "username",
         client: Optional[httpx.AsyncClient] = None,
         progress: Optional[Callable[[str, CollectorResult], None]] = None,
+        include_removal: bool = False,
     ) -> OSINTReport:
         report = OSINTReport(
             identifier=identifier,
@@ -71,18 +72,19 @@ class OsintAgent:
                         error=str(item),
                     ))
 
-            # ---- Phase 2: removal collectors (need Phase 1 output) ----
-            found_services = self._extract_service_names(results)
-            removal_results = await asyncio.gather(
-                self._run("justdeleteme",
-                          justdeleteme_collector.collect(found_services, client), progress),
-                self._run("databroker",
-                          databroker_collector.collect(), progress),
-                return_exceptions=True,
-            )
-            for item in removal_results:
-                if isinstance(item, CollectorResult):
-                    results.append(item)
+            # ---- Phase 2: removal collectors (optional, off by default) ----
+            if include_removal:
+                found_services = self._extract_service_names(results)
+                removal_results = await asyncio.gather(
+                    self._run("justdeleteme",
+                              justdeleteme_collector.collect(found_services, client), progress),
+                    self._run("databroker",
+                              databroker_collector.collect(), progress),
+                    return_exceptions=True,
+                )
+                for item in removal_results:
+                    if isinstance(item, CollectorResult):
+                        results.append(item)
 
             report.findings = self._organize(results)
             report.raw_data = {"collectors": [r.to_dict() for r in results]}
@@ -92,8 +94,9 @@ class OsintAgent:
             ok_sources = [r for r in results if r.status == "ok"]
             report.confidence = min(1.0, validation.confidence + 0.1 * len(ok_sources))
 
-            report.privacy_risks = self._assess_privacy_risks(report.findings)
-            report.removal_guidance = self._generate_removal_guidance(report.findings)
+            if include_removal:
+                report.privacy_risks = self._assess_privacy_risks(report.findings)
+                report.removal_guidance = self._generate_removal_guidance(report.findings)
             return report
         finally:
             if own_client:

@@ -21,6 +21,7 @@ Kurallar:
 - Onceki tarama sonucuna dayali soru (orn. "nereden sildirebilirim", "riskleri neler") => "followup".
 - OSINT disi/genel sohbet => "chat".
 - target_type tahmini: email ise "@" icerir; telefon ise bastan "+" veya cogu rakam; isim ise bosluklu kelimeler; aksi halde "username".
+- Insan adi/soyadi girdiyse (orn. "Elon Musk") target_type MUTLAKA "name" olsun ve target'i aynen koru; kullanici adina cevirme.
 - Emin degilsen target_type icin "username" kullan.
 - Sadece JSON dondur, kod blogu veya aciklama ekleme."""
 
@@ -34,20 +35,19 @@ KESIN KURALLAR:
 - Sayilari/URL'leri yalnizca veriden al.
 - Kisi hakkindaki iddialari abartma; "public veriye gore" ifadesini kullan.
 - KAYNAK ETIKETLERI icin SADECE JSON'daki kaynak anahtarlarini kullan:
-  maigret, github, holehe, emailrep, ghunt, numverify, phoneinfoga, serpapi,
-  justdeleteme, databroker.
+  maigret, github, holehe, emailrep, ghunt, numverify, phoneinfoga, serpapi.
 - Bir web arama sonucunun BASLIGINDA gecen site adini (orn. "GitHub", "Facebook")
   kaynak sanma. Tum arama sonuclarini yalnizca [serpapi] olarak etiketle.
+- Eger identifier_type "name" ise: TEK bir kisiyi secip kesinlestirme. Bulunan tum
+  adaylari (baslik + link) ayri ayri listele ve kullaniciya hangisinin dogru kisi
+  oldugunu sor. Adaylari tek bir profile birlestirme.
+- Gizlilik riski veya veri kaldirma/opt-out onerisi YAZMA.
 
 Cikti bicimi (Markdown, Turkce):
 ## Ozet
 (kisa ozet)
 ## Bulgular
-- kaynak bazli maddeler
-## Gizlilik Riskleri
-- verideki riskler
-## Kaldirma Adimlari
-- verideki kaldirma/opt-out linkleri ve oneriler
+- kaynak bazli maddeler (isim aramasinda: her aday ayri madde + link)
 ## Kaynaklar
 - kullanilan kaynaklar
 ## Uyari
@@ -56,8 +56,8 @@ Bu rapor yalnizca herkese acik verilere dayanir; hukuki/etik kullanim kullanicin
 CHAT_SYSTEM = """Sen "Osinterax" adli kisi odakli OSINT asistanisin. Kisa, net, Turkce cevap ver.
 Elinde henuz taranmis veri yoksa OSINT verisi UYDURMA. Kullanici bir kisi/hedef hakkinda bilgi
 isterse ona hedef ve tur (username/email/phone/name) vererek tarama baslatmasini soyle.
-Yeteneklerin: kullanici adi, e-posta, telefon ve isim uzerinden public OSINT toplama ve
-veri kaldirma (opt-out) rehberi sunma."""
+Yeteneklerin: kullanici adi, e-posta, telefon ve isim uzerinden public OSINT toplama.
+Isim aramalarinda tek bir kisiyi secme; bulunan adaylari listele ve dogru kisiyi kullaniciya sordur."""
 
 
 def _history(messages: List[dict], limit: int = 6) -> List[dict]:
@@ -91,8 +91,6 @@ def compact_report(report: OSINTReport) -> Dict[str, Any]:
                 entry["highlight"] = _highlight(source, data)
                 entry["data"] = _compact_data(source, data)
             compact["sources"][f"{category}.{source}"] = entry
-    compact["privacy_risks"] = report.privacy_risks
-    compact["removal_guidance"] = report.removal_guidance
     return compact
 
 
@@ -140,6 +138,13 @@ def _compact_data(source: str, data: dict) -> Dict[str, Any]:
 
 def build_synth_messages(user_text: str, report: OSINTReport, history: List[dict]) -> List[dict]:
     compact = compact_report(report)
+    note = ""
+    if report.identifier_type == "name":
+        note = (
+            "\n\nNOT: Bu bir ISIM aramasidir. Tek bir kisiyi secip kesinlestirme; "
+            "bulunan tum adaylari (baslik + link) ayri ayri listele ve kullaniciya "
+            "hangisinin dogru kisi oldugunu sor."
+        )
     msgs = [{"role": "system", "content": SYNTH_SYSTEM}]
     msgs += _history(history)
     msgs.append({
@@ -147,6 +152,7 @@ def build_synth_messages(user_text: str, report: OSINTReport, history: List[dict
         "content": (
             f"Kullanici istegi: {user_text}\n\n"
             f"Toplanan OSINT verisi (JSON):\n{json.dumps(compact, ensure_ascii=False)}"
+            f"{note}"
         ),
     })
     return msgs
