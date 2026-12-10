@@ -63,7 +63,7 @@ def banner() -> Panel:
     grid.add_column(justify="center")
     grid.add_column(justify="left", vertical="middle")
     name = Text("Osinterax", style="bold cyan")
-    name.append("\nKisi Odakli OSINT", style="white")
+    name.append("\nscanning", style="white")
     grid.add_row(logo_text("cyan"), name)
     return Panel(grid, border_style="cyan", padding=(0, 1))
 
@@ -201,13 +201,9 @@ def scan_main(argv) -> None:
 # Branding / icon
 # ====================================================================== #
 ICON_LINES = [
-    "      .-''''-.      ",
-    "    .'        '.    ",
-    "   /   ╭────╮   \\   ",
-    "  |   │  ◉   │   |  ",
-    "   \\   ╰────╯   /   ",
-    "    '.        .'    ",
-    "      '-....-'      ",
+    "  ╭─────────╮  ",
+    "  │  ◉   ◉  │  ",
+    "  ╰────┬────╯  ",
 ]
 PROMPT_ICON = "(◉)"
 
@@ -222,6 +218,7 @@ def agent_banner() -> Panel:
     grid.add_column(justify="left", vertical="middle")
     name = Text("Osinterax", style="bold cyan")
     name.append("\nAGENT", style="bold white")
+    name.append("  ·  scan engine", style="dim")
     grid.add_row(logo_text("cyan"), name)
     return Panel(grid, border_style="cyan", padding=(0, 1))
 
