@@ -11,3 +11,6 @@ maigret>=0.6.7
 # Optional external binaries (install separately, collectors skip if absent):
 #   - phoneinfoga (Go): https://github.com/sundowndev/phoneinfoga
 #   - ghunt (Google cookies): https://github.com/mxrch/GHunt
+
+# CLI
+rich>=13.0

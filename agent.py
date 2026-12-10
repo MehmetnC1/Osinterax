@@ -12,7 +12,7 @@ Flow:
 
 import asyncio
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
@@ -34,6 +34,7 @@ class OsintAgent:
         identifier: str,
         identifier_type: str = "username",
         client: Optional[httpx.AsyncClient] = None,
+        progress: Optional[Callable[[str, CollectorResult], None]] = None,
     ) -> OSINTReport:
         report = OSINTReport(
             identifier=identifier,
@@ -56,7 +57,8 @@ class OsintAgent:
         try:
             # ---- Phase 1: category collectors ----
             phase1 = await asyncio.gather(
-                *self._phase1_tasks(identifier, identifier_type, client),
+                *[self._run(label, coro, progress)
+                  for label, coro in self._phase1_tasks(identifier, identifier_type, client)],
                 return_exceptions=True,
             )
             results: List[CollectorResult] = []
@@ -72,8 +74,10 @@ class OsintAgent:
             # ---- Phase 2: removal collectors (need Phase 1 output) ----
             found_services = self._extract_service_names(results)
             removal_results = await asyncio.gather(
-                justdeleteme_collector.collect(found_services, client),
-                databroker_collector.collect(),
+                self._run("justdeleteme",
+                          justdeleteme_collector.collect(found_services, client), progress),
+                self._run("databroker",
+                          databroker_collector.collect(), progress),
                 return_exceptions=True,
             )
             for item in removal_results:
@@ -98,27 +102,37 @@ class OsintAgent:
     # ------------------------------------------------------------------ #
     # Task selection
     # ------------------------------------------------------------------ #
+    @staticmethod
+    async def _run(label: str, coro, progress) -> CollectorResult:
+        result = await coro
+        if progress:
+            try:
+                progress(label, result)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
     def _phase1_tasks(self, identifier: str, identifier_type: str, client):
         tasks = []
         if identifier_type == "email":
             tasks += [
-                holehe_collector.collect(identifier),
-                emailrep_collector.collect(identifier, client),
-                ghunt_collector.collect(identifier),
+                ("holehe", holehe_collector.collect(identifier)),
+                ("emailrep", emailrep_collector.collect(identifier, client)),
+                ("ghunt", ghunt_collector.collect(identifier)),
             ]
         elif identifier_type == "username":
             tasks += [
-                maigret_collector.collect(identifier),
-                github_collector.collect(identifier, client),
+                ("maigret", maigret_collector.collect(identifier)),
+                ("github", github_collector.collect(identifier, client)),
             ]
         elif identifier_type == "phone":
             tasks += [
-                numverify_collector.collect(identifier, client),
-                phoneinfoga_collector.collect(identifier),
+                ("numverify", numverify_collector.collect(identifier, client)),
+                ("phoneinfoga", phoneinfoga_collector.collect(identifier)),
             ]
 
         # General web search for every type (skips itself if no API key).
-        tasks.append(serpapi_collector.collect(identifier, identifier_type, client))
+        tasks.append(("serpapi", serpapi_collector.collect(identifier, identifier_type, client)))
         return tasks
 
     # ------------------------------------------------------------------ #
