@@ -26,7 +26,7 @@ async def collect(email: str) -> CollectorResult:
 
     cmd = [
         binary, email,
-        "--only-used", "--no-color", "--no-clear", "-NP",
+        "--no-color", "--no-clear", "-NP",
         "-T", str(settings.holehe_timeout),
     ]
     try:
@@ -49,18 +49,29 @@ async def collect(email: str) -> CollectorResult:
             error=str(exc), duration_ms=timer.elapsed_ms(),
         )
 
-    sites = []
+    used, rate_limited, not_found = [], 0, 0
     for line in out.decode(errors="replace").splitlines():
         line = line.strip()
-        if line.startswith("[+]") and not any(m in line for m in _LEGEND_MARKERS):
+        if line.startswith("[+]"):
+            if any(m in line for m in _LEGEND_MARKERS):
+                continue
             site = line[3:].strip()
             if site:
-                sites.append(site)
+                used.append(site)
+        elif line.startswith("[x]"):
+            rate_limited += 1
+        elif line.startswith("[-]"):
+            not_found += 1
 
     return CollectorResult(
         source="holehe",
         category="email",
-        status="ok" if sites else "no_data",
-        data={"registered_on": sites, "count": len(sites)},
+        status="ok" if used else "no_data",
+        data={
+            "registered_on": used,
+            "count": len(used),
+            "rate_limited": rate_limited,
+            "not_found": not_found,
+        },
         duration_ms=timer.elapsed_ms(),
     )

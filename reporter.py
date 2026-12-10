@@ -55,7 +55,11 @@ def _highlight(source: str, data: Any) -> str:
         return f"{data.get('name') or data.get('login')} ({data.get('public_repos')} repo) - {data.get('profile_url')}"
     if source == "holehe":
         sites = data.get("registered_on", [])
-        return f"{data.get('count', 0)} servis" + (f": {', '.join(sites[:10])}" if sites else "")
+        info = f"{data.get('count', 0)} servis" + (f": {', '.join(sites[:10])}" if sites else "")
+        rate = data.get("rate_limited")
+        if not sites and rate:
+            info += f" ({rate} site rate-limit nedeniyle kontrol edilemedi)"
+        return info
     if source == "emailrep":
         return f"itibar={data.get('reputation')} supheli={data.get('suspicious')}"
     if source == "ghunt":

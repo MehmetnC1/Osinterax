@@ -42,13 +42,14 @@ KESIN KURALLAR:
   adaylari (baslik + link) ayri ayri listele ve kullaniciya hangisinin dogru kisi
   oldugunu sor. Adaylari tek bir profile birlestirme. Birden fazla aday varsa sehir,
   meslek, sirket veya sosyal medya hesabi gibi ek bilgi isteyerek daraltma oner.
+- Her kaynak icin durumunu net yaz: "bulundu" / "sonuc yok" / "atlandi (sebep)" /
+  "hata (sebep)". "Bilinmeyen" gibi belirsiz ifade KULLANMA.
+- JSON'daki HER kaynak icin ayri bir satir yaz; HICBIR kaynagi atlama.
 - Gizlilik riski veya veri kaldirma/opt-out onerisi YAZMA.
 
 Cikti bicimi (Markdown, Turkce):
-## Ozet
-(kisa ozet)
-## Bulgular
-- kaynak bazli maddeler (isim aramasinda: her aday ayri madde + link)
+-Tarama Sonuçları-
+- <kaynak>: <durum> - <bulgular>   (JSON'daki her kaynak icin bir satir; atlama yok)
 ## Kaynaklar
 - kullanilan kaynaklar
 ## Uyari
@@ -88,7 +89,7 @@ def compact_report(report: OSINTReport) -> Dict[str, Any]:
             data = info.get("data") or {}
             if info.get("error"):
                 entry["note"] = info.get("error")
-            if info.get("status") == "ok":
+            if info.get("status") in ("ok", "no_data") and data:
                 entry["highlight"] = _highlight(source, data)
                 entry["data"] = _compact_data(source, data)
             compact["sources"][f"{category}.{source}"] = entry
@@ -107,6 +108,8 @@ def _compact_data(source: str, data: dict) -> Dict[str, Any]:
     if source == "holehe":
         sites = data.get("registered_on", [])
         return {"count": data.get("count"), "sites": sites[:40],
+                "rate_limited": data.get("rate_limited"),
+                "not_found": data.get("not_found"),
                 "truncated": len(sites) > 40}
     if source == "github":
         keep = ("name", "login", "company", "blog", "location", "public_repos",
