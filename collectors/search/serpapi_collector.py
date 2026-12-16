@@ -11,11 +11,11 @@ _API = "https://serpapi.com/search.json"
 
 
 def _build_query(identifier: str, identifier_type: str) -> str:
-    if identifier_type in ("email", "username"):
+    if identifier_type == "domain":
+        return f"site:{identifier}"
+    if identifier_type in ("email", "phone", "name"):
         return f'"{identifier}"'
-    if identifier_type == "name":
-        return f'"{identifier}"'
-    # phone and others: raw
+    # Usernames are usually single tokens; quoting them yields zero results.
     return identifier
 
 

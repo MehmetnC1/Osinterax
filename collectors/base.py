@@ -22,6 +22,7 @@ class CollectorResult:
     data: Any = None
     error: Optional[str] = None
     duration_ms: int = 0
+    cached: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)

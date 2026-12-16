@@ -51,6 +51,17 @@ def validate_identifier(value: str, id_type: str) -> ValidationResult:
             # Don't reject, just flag
         # Could add country code detection here
 
+    elif id_type == "domain":
+        candidate = value
+        if "://" in candidate:
+            candidate = candidate.split("://", 1)[1]
+        candidate = candidate.split("/", 1)[0].split(":", 1)[0]
+        if " " in candidate or "." not in candidate:
+            warnings.append("Domain format invalid")
+            return ValidationResult(is_valid=False, confidence=0.0,
+                                    sources=sources, warnings=warnings,
+                                    filtered_out=filtered_out)
+
     elif id_type == "username":
         if " " in value:
             warnings.append("Username contains spaces - may be a display name rather than handle")
@@ -68,7 +79,7 @@ def validate_identifier(value: str, id_type: str) -> ValidationResult:
     confidence = min(1.0, 0.5 + len(warnings) * 0.1) if warnings else 0.7
 
     return ValidationResult(
-        is_valid=len(warnings) == 0 or True,  # Allow with warnings
+        is_valid=True,  # Warnings do not reject a usable identifier.
         confidence=confidence,
         sources=sources,
         warnings=warnings,

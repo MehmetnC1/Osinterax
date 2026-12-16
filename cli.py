@@ -27,21 +27,48 @@ from rich.text import Text
 from agent import OsintAgent
 from collectors.base import CollectorResult
 from config import settings
+from pivot_engine import PivotConfig, PivotEngine
 from reporter import OSINTReport, _highlight
 
 console = Console()
 
 EXPECTED = {
-    "email": ["holehe", "emailrep", "ghunt", "serpapi"],
-    "username": ["maigret", "github", "serpapi"],
-    "phone": ["numverify", "phoneinfoga", "serpapi"],
-    "name": ["serpapi"],
+    "email": ["user-scanner", "holehe", "emailrep", "gravatar", "ghunt",
+              "leakcheck", "hudsonrock", "intelx", "serpapi", "searxng"],
+    "username": ["maigret", "sherlock", "github", "leakcheck", "hudsonrock",
+                 "serpapi", "searxng"],
+    "domain": ["domain", "serpapi", "searxng"],
+    "phone": ["gophoner", "numverify", "phoneinfoga", "leakcheck", "intelx",
+              "serpapi", "searxng"],
+    "name": ["serpapi", "searxng"],
 }
+
+
+def expected_labels(id_type: str):
+    if id_type == "email":
+        engines = settings.email_reg_engine_list()
+        labels = [e for e in ("user-scanner", "holehe") if e in engines]
+        return labels + ["emailrep", "gravatar", "ghunt", "leakcheck", "hudsonrock",
+                         "intelx", "serpapi", "searxng"]
+    if id_type == "domain":
+        return ["domain", "serpapi", "searxng"]
+    if id_type == "phone":
+        engines = settings.phone_reg_engine_list()
+        labels = [e for e in ("gophoner",) if e in engines]
+        return labels + ["numverify", "phoneinfoga", "leakcheck", "intelx",
+                         "serpapi", "searxng"]
+    if id_type != "username":
+        return list(EXPECTED.get(id_type, []))
+    engines = settings.username_engine_list()
+    labels = [e for e in ("maigret", "sherlock") if e in engines]
+    return labels + ["github", "leakcheck", "hudsonrock", "serpapi", "searxng"]
 
 CATEGORY_TITLES = {
     "email": "E-posta",
     "username": "Kullanici Adi",
     "phone": "Telefon",
+    "domain": "Domain",
+    "leak": "Sizinti Verileri",
     "search": "Web Aramasi",
 }
 
@@ -60,21 +87,20 @@ def banner() -> Panel:
     grid = Table.grid(padding=(0, 3))
     grid.add_column(justify="center")
     grid.add_column(justify="left", vertical="middle")
-    name = Text("Osinterax", style="bold cyan")
-    name.append("\nscanning", style="white")
-    grid.add_row(logo_text("cyan"), name)
+    grid.add_row(logo_text("cyan"), brand_text())
     return Panel(grid, border_style="cyan", padding=(0, 1))
 
 
 def _source_row(source: str, info: dict):
     status = info.get("status")
     text, style = STATUS_STYLE.get(status, (status, "white"))
+    cached = " (cache)" if info.get("cached") else ""
     if status == "ok":
-        detail = _highlight(source, info.get("data"))
+        detail = _highlight(source, info.get("data")) + cached
     elif status in ("skipped", "error"):
         detail = (info.get("error") or "")[:80]
     else:
-        detail = ""
+        detail = cached.strip()
     return source, Text(text, style=style), detail
 
 
@@ -92,6 +118,8 @@ class ProgressView:
             detail = _highlight(result.source, result.data)
         elif result.status in ("skipped", "error"):
             detail = (result.error or "")[:60]
+        if result.cached:
+            detail = (detail + " (cache)").strip()
         self.state[label] = (f"{text} ({result.duration_ms}ms)", style, detail)
 
     def __rich__(self):
@@ -122,7 +150,7 @@ def render_report(report: OSINTReport, elapsed: float) -> None:
                             title="Gecersiz girdi", border_style="red"))
         return
 
-    for category in ("email", "username", "phone", "search"):
+    for category in ("email", "username", "phone", "domain", "leak", "search"):
         sources = report.findings.get(category)
         if not sources:
             continue
@@ -137,7 +165,7 @@ def render_report(report: OSINTReport, elapsed: float) -> None:
 
 
 async def run_scan(target: str, id_type: str):
-    labels = list(EXPECTED.get(id_type, []))
+    labels = expected_labels(id_type)
     view = ProgressView(labels)
     agent = OsintAgent()
     start = time.perf_counter()
@@ -150,10 +178,14 @@ def missing_keys_hint() -> None:
     missing = []
     if not settings.has_emailrep():
         missing.append("EMAILREP_API_KEY")
+    if settings.enable_intelx and not settings.has_intelx():
+        missing.append("INTELX_API_KEY")
     if not settings.has_numverify():
         missing.append("NUMVERIFY_API_KEY")
     if not settings.has_serpapi():
         missing.append("SERPAPI_KEY")
+    if not settings.has_searxng():
+        missing.append("SEARXNG_URL")
     if missing:
         console.print(f"[dim]Not: .env icinde eksik anahtar(lar): {', '.join(missing)} "
                       f"-> ilgili kolektorler 'atlandi' gorunecek.[/dim]\n")
@@ -183,6 +215,196 @@ def scan_main(argv) -> None:
 
 
 # ====================================================================== #
+# End-to-end pivot mode
+# ====================================================================== #
+class PivotProgressView:
+    def __init__(self):
+        self.state = {}
+
+    def update(self, event: str, node) -> None:
+        key = f"{node.type}:{node.value}"
+        if event == "node_start":
+            self.state[key] = (node.depth, node.type, node.value, "calisiyor", "cyan", "")
+        elif event == "node_done":
+            status, style = {
+                "complete": ("tamam", "green"),
+                "invalid_input": ("gecersiz", "red"),
+                "error": ("hata", "red"),
+                "no_data": ("sonuc yok", "dim"),
+                "skipped": ("atlandi", "yellow"),
+            }.get(node.status, (node.status, "white"))
+            detail = f"{node.duration_ms}ms"
+            if node.error:
+                detail += f" - {node.error[:50]}"
+            self.state[key] = (node.depth, node.type, node.value, status, style, detail)
+
+    def __rich__(self):
+        table = Table(box=box.SIMPLE, expand=True, pad_edge=False)
+        table.add_column("Derinlik", width=8, justify="right")
+        table.add_column("Tur", width=10)
+        table.add_column("Dugum", overflow="ellipsis")
+        table.add_column("Durum", width=12)
+        table.add_column("Sure", width=12)
+        for depth, ntype, value, status, style, detail in self.state.values():
+            table.add_row(str(depth), ntype, value, Text(status, style=style), detail)
+        return Panel(table, title="[bold]Pivot Taramasi[/bold]", border_style="blue",
+                     subtitle="Osinterax", padding=(0, 1))
+
+
+def _pivot_status_style(status: str):
+    return {
+        "complete": ("tamam", "green"),
+        "invalid_input": ("gecersiz", "red"),
+        "error": ("hata", "red"),
+        "no_data": ("sonuc yok", "dim"),
+        "skipped": ("atlandi", "yellow"),
+    }.get(status, (status, "white"))
+
+
+def render_pivot(result) -> None:
+    console.print()
+    head = Table.grid(padding=(0, 2))
+    head.add_column(style="bold cyan")
+    head.add_column()
+    head.add_row("Tohum", result.seed)
+    head.add_row("Tur", result.seed_type)
+    head.add_row("Dugum", f"{len(result.nodes)} tarandi")
+    head.add_row("Kesif", f"{len(result.entities)} varlik")
+    head.add_row("Sure", f"{result.elapsed_ms / 1000:.1f}s")
+    head.add_row("Durma", result.stopped_reason or "-")
+    console.print(Panel(head, title="[bold]Pivot Ozeti[/bold]", border_style="cyan"))
+
+    counts = result.entity_counts()
+    if counts:
+        count_table = Table(box=box.SIMPLE, title="[bold]Kesif Ozeti[/bold]")
+        count_table.add_column("Tur")
+        count_table.add_column("Adet", justify="right")
+        for etype in ("email", "phone", "domain", "username", "name", "url", "ip"):
+            if counts.get(etype):
+                count_table.add_row(etype, str(counts[etype]))
+        console.print(count_table)
+
+    if result.nodes:
+        table = Table(box=box.ROUNDED, expand=True,
+                      title="[bold]Taranan Dugumler[/bold]")
+        table.add_column("D", width=3, justify="right")
+        table.add_column("Tur", width=10, no_wrap=True)
+        table.add_column("Deger", overflow="fold")
+        table.add_column("Durum", width=12, no_wrap=True)
+        table.add_column("Ust", overflow="fold")
+        table.add_column("Kaynak", width=12, no_wrap=True)
+        for node in result.nodes:
+            status, style = _pivot_status_style(node.get("status"))
+            table.add_row(
+                str(node.get("depth", 0)),
+                node.get("type", ""),
+                node.get("value", ""),
+                Text(status, style=style),
+                node.get("parent") or "-",
+                node.get("source") or "-",
+            )
+        console.print(table)
+
+    if result.entities:
+        table = Table(box=box.ROUNDED, expand=True,
+                      title="[bold]Kesfedilen Varliklar[/bold]")
+        table.add_column("Tur", width=10, no_wrap=True)
+        table.add_column("Deger", overflow="fold")
+        table.add_column("Kaynak", width=12, no_wrap=True)
+        table.add_column("Ust", overflow="fold")
+        table.add_column("D", width=3, justify="right")
+        table.add_column("Tarandi", width=8, no_wrap=True)
+        for etype in ("email", "phone", "domain", "username", "name", "url", "ip"):
+            for entity in result.entities:
+                if entity.get("type") != etype:
+                    continue
+                table.add_row(
+                    entity.get("type", ""),
+                    entity.get("value", ""),
+                    entity.get("source") or "-",
+                    entity.get("parent") or "-",
+                    str(entity.get("depth", 0)),
+                    "evet" if entity.get("scanned") else "hayir",
+                )
+        console.print(table)
+
+    if result.dorks:
+        table = Table(box=box.SIMPLE, expand=True,
+                      title="[bold]Onerilen Dork Sorgulari[/bold]")
+        table.add_column("Hedef", overflow="fold")
+        table.add_column("Sorgu", overflow="fold")
+        for dork in result.dorks:
+            table.add_row(dork.get("target", ""), dork.get("query", ""))
+        console.print(table)
+
+    if result.search_results:
+        table = Table(box=box.SIMPLE, expand=True,
+                      title="[bold]Web / Dork Sonuclari[/bold]")
+        table.add_column("Kaynak", width=10, no_wrap=True)
+        table.add_column("Baslik", overflow="fold")
+        table.add_column("Link", overflow="fold")
+        for item in result.search_results:
+            table.add_row(
+                item.get("source") or "-",
+                item.get("title") or "-",
+                item.get("link") or "-",
+            )
+        console.print(table)
+
+
+async def run_pivot(target: str, id_type: str, depth: int, max_nodes: int,
+                    max_seconds: float):
+    view = PivotProgressView()
+    config = PivotConfig(
+        max_depth=depth,
+        max_nodes=max_nodes,
+        max_seconds=max_seconds,
+        max_usernames=settings.pivot_max_usernames,
+        max_emails=settings.pivot_max_emails,
+        max_phones=settings.pivot_max_phones,
+        max_domains=settings.pivot_max_domains,
+    )
+    engine = PivotEngine(config=config, progress=view.update)
+    with Live(view, console=console, refresh_per_second=5, transient=True):
+        return await engine.run(target, id_type)
+
+
+def pivot_main(argv) -> None:
+    parser = argparse.ArgumentParser(
+        prog="osinterax pivot",
+        description="Osinterax - uctan uca pivot taramasi",
+    )
+    parser.add_argument("type", choices=["username", "email", "phone", "domain"],
+                        help="tohum tipi")
+    parser.add_argument("target", help="tohum deger")
+    parser.add_argument("--depth", type=int, default=settings.pivot_max_depth,
+                        help=f"maksimum pivot derinligi (varsayilan {settings.pivot_max_depth})")
+    parser.add_argument("--max-nodes", type=int, default=settings.pivot_max_nodes,
+                        help=f"maksimum taranan dugum (varsayilan {settings.pivot_max_nodes})")
+    parser.add_argument("--max-seconds", type=float, default=settings.pivot_max_seconds,
+                        help=f"toplam sure butcesi (varsayilan {settings.pivot_max_seconds:.0f}s)")
+    parser.add_argument("--json", action="store_true", help="tam sonucu JSON yazdir")
+    parser.add_argument("--save", metavar="PATH", help="tam sonucu JSON dosyasina kaydet")
+    args = parser.parse_args(argv)
+
+    console.print(banner())
+    missing_keys_hint()
+
+    result = asyncio.run(run_pivot(
+        args.target, args.type, args.depth, args.max_nodes, args.max_seconds,
+    ))
+    render_pivot(result)
+
+    if args.save:
+        with open(args.save, "w", encoding="utf-8") as fh:
+            fh.write(result.to_json())
+        console.print(f"\n[green]JSON kaydedildi:[/green] {args.save}")
+    if args.json:
+        console.print("\n[bold]JSON:[/bold]")
+        console.print_json(result.to_json())
+
+
+# ====================================================================== #
 # Branding / icon
 # ====================================================================== #
 ICON_LINES = [
@@ -192,8 +414,11 @@ ICON_LINES = [
     "│  ███████     ███████  │",
     "│   ▀▀▀▀▀       ▀▀▀▀▀   │",
     "│                       │",
-    "╰───────────┬───────────╯",
-    "            │",
+    "╰───────────────────────╯",
+]
+BRAND_LINES = [
+    "█▀█ █▀ █ █▄ █ ▀█▀ █▀▀ █▀█ █▀█ █ █",
+    "█▄█ ▄█ █ █ ▀█  █  ██▄ █▀▄ █▀█ ▀▄▀",
 ]
 PROMPT_ICON = "(◉)"
 
@@ -202,15 +427,15 @@ def logo_text(style: str = "cyan") -> Text:
     return Text("\n".join(ICON_LINES), style=style)
 
 
+def brand_text(subtitle: str = "scan engine agent") -> Text:
+    brand = Text("\n".join(BRAND_LINES), style="bold cyan")
+    brand.append("\n")
+    brand.append(subtitle, style="dim")
+    return brand
+
+
 def agent_banner() -> Panel:
-    grid = Table.grid(padding=(0, 3))
-    grid.add_column(justify="center")
-    grid.add_column(justify="left", vertical="middle")
-    name = Text("Osinterax", style="bold cyan")
-    name.append("\nAGENT", style="bold white")
-    name.append("  ·  scan engine", style="dim")
-    grid.add_row(logo_text("cyan"), name)
-    return Panel(grid, border_style="cyan", padding=(0, 1))
+    return banner()
 
 
 def prompt_icon() -> Text:
@@ -227,18 +452,25 @@ async def _agent_turn(agent, text: str) -> None:
             plan = await agent.plan(text)
 
         report = None
-        if plan["action"] == "scan":
+        if plan["action"] in ("scan", "pivot"):
             if not plan.get("target"):
                 console.print("[yellow]Hedef anlasilamadi. Ornek: 'octocat kullanicisini tara'[/yellow]")
             else:
-                console.print(f"[dim]Tarama:[/dim] [bold]{plan['target']}[/bold] "
+                label = "Pivot taramasi" if plan["action"] == "pivot" else "Tarama"
+                console.print(f"[dim]{label}:[/dim] [bold]{plan['target']}[/bold] "
                               f"([cyan]{plan.get('target_type') or '?'}[/cyan])")
                 with console.status("[cyan]OSINT toplaniyor...[/cyan]", spinner="dots"):
                     report = await agent.execute(plan)
                 if report is not None:
-                    console.print(f"[green]Tarama tamam.[/green] "
-                                  f"kaynak={len(report.sources_checked)} "
-                                  f"guvenilirlik={report.confidence:.0%}")
+                    if plan["action"] == "pivot":
+                        console.print(f"[green]Pivot tamam.[/green] "
+                                      f"dugum={len(report.nodes)} "
+                                      f"varlik={len(report.entities)} "
+                                      f"sure={report.elapsed_ms / 1000:.1f}s")
+                    else:
+                        console.print(f"[green]Tarama tamam.[/green] "
+                                      f"kaynak={len(report.sources_checked)} "
+                                      f"guvenilirlik={report.confidence:.0%}")
 
         console.print("\n[bold cyan]Osinterax>[/bold cyan]")
         async for chunk in agent.respond(text, plan):
@@ -269,6 +501,8 @@ def _help() -> None:
         "  octocat kullanicisi hakkinda bilgi topla\n"
         "  test@example.com e-postasini tara\n"
         "  +14158586273 numarasini incele\n"
+        "  example.com alan adini tara\n"
+        "  octocat icin uctan uca pivot yap\n"
         "  John Doe ismini arastir (adaylari listeler)",
         title="Yardim", border_style="cyan"))
 
@@ -330,13 +564,18 @@ def main() -> None:
         console.print(
             "[bold]Kullanim[/bold]\n"
             "  ./osinterax agent [\"istek\"]      # LLM ajan (tek atis / REPL)\n"
+            "  ./osinterax pivot <tur> <hedef>   # uctan uca pivot taramasi\n"
             "  ./osinterax <tur> <hedef>         # dogrudan tarama\n\n"
-            "[bold]Turler[/bold] username, email, phone, name\n\n"
+            "[bold]Turler[/bold] username, email, phone, domain, name\n\n"
             "[dim]Ornek: ./osinterax agent   (REPL)  |  "
-            "./osinterax username octocat[/dim]")
+            "./osinterax username octocat  |  "
+            "./osinterax pivot username octocat[/dim]")
         return
     if argv[0] == "agent":
         agent_main(argv[1:])
+        return
+    if argv[0] == "pivot":
+        pivot_main(argv[1:])
         return
     scan_main(argv[1:] if argv[0] == "scan" else argv)
 

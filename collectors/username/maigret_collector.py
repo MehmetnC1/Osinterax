@@ -25,19 +25,25 @@ async def collect(username: str) -> CollectorResult:
             duration_ms=timer.elapsed_ms(),
         )
 
+    proxy = settings.pick_proxy() if settings.has_proxy() else ""
+
     tmpdir = tempfile.mkdtemp(prefix="maigret_")
     cmd = [
         binary, username,
         "--top-sites", str(settings.maigret_top_sites),
         "--timeout", str(settings.maigret_timeout),
+        "-n", str(settings.maigret_max_connections),
         "--no-color", "--no-progressbar",
         "-J", "simple", "-fo", tmpdir,
     ]
+    if proxy:
+        cmd += ["--proxy", proxy]
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=settings.proxy_env(proxy),
         )
         # maigret can be slow: generous cap.
         await asyncio.wait_for(

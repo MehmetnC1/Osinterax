@@ -11,17 +11,29 @@ Flow:
 """
 
 import asyncio
+import random
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
+import cache
+import throttle
 from collectors.base import CollectorResult
-from collectors.email import emailrep_collector, ghunt_collector, holehe_collector
-from collectors.username import github_collector, maigret_collector
-from collectors.phone import numverify_collector, phoneinfoga_collector
-from collectors.search import serpapi_collector
+from collectors.email import (
+    emailrep_collector,
+    ghunt_collector,
+    gravatar_collector,
+    holehe_collector,
+    user_scanner_collector,
+)
+from collectors.username import github_collector, maigret_collector, sherlock_collector
+from collectors.phone import gophoner_collector, numverify_collector, phoneinfoga_collector
+from collectors.leak import hudsonrock_collector, intelx_collector, leakcheck_collector
+from collectors.domain import domain_collector
+from collectors.search import searxng_collector, serpapi_collector
 from collectors.removal import databroker_collector, justdeleteme_collector
+from config import settings
 from validators import validate_identifier
 from reporter import OSINTReport, generate_summary_report
 
@@ -58,8 +70,10 @@ class OsintAgent:
         try:
             # ---- Phase 1: category collectors ----
             phase1 = await asyncio.gather(
-                *[self._run(label, coro, progress)
-                  for label, coro in self._phase1_tasks(identifier, identifier_type, client)],
+                *[self._run_cached(source, category, identifier, factory, progress,
+                                   identifier_type)
+                  for source, category, factory in
+                  self._phase1_tasks(identifier, identifier_type, client)],
                 return_exceptions=True,
             )
             results: List[CollectorResult] = []
@@ -71,6 +85,9 @@ class OsintAgent:
                         source="unknown", category="unknown", status="error",
                         error=str(item),
                     ))
+
+            if identifier_type == "email":
+                results = await self._maybe_email_fallback(identifier, results, progress)
 
             # ---- Phase 2: removal collectors (optional, off by default) ----
             if include_removal:
@@ -115,28 +132,131 @@ class OsintAgent:
                 pass
         return result
 
+    async def _run_cached(self, source: str, category: str, identifier: str,
+                          factory, progress, scope: str = "") -> CollectorResult:
+        result = await self._execute(source, category, identifier, factory, scope)
+        if progress:
+            try:
+                progress(source, result)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+
+    async def _execute(self, source: str, category: str, identifier: str, factory,
+                       scope: str = "") -> CollectorResult:
+        """Run a collector with cache lookup, per-source pacing and retry."""
+        key = cache.make_key(source, category, identifier, scope)
+        ttl = settings.leak_cache_ttl if category == "leak" else settings.cache_ttl
+        hit = cache.get(key, ttl)
+        if hit is not None:
+            result = CollectorResult(**hit)
+            result.cached = True
+            return result
+
+        attempts = max(0, settings.max_retries) + 1
+        result: Optional[CollectorResult] = None
+        for attempt in range(attempts):
+            await throttle.pace(source)
+            result = await factory()
+            if result.status != "error" or attempt >= attempts - 1:
+                break
+            backoff = settings.retry_backoff * (2 ** attempt)
+            backoff += random.uniform(0, settings.delay_jitter)
+            await asyncio.sleep(backoff)
+
+        if result is not None and self._cacheable(result):
+            cache.put(key, result.to_dict())
+        return result
+
+    @staticmethod
+    def _cacheable(result: CollectorResult) -> bool:
+        if result.status == "ok":
+            return True
+        if result.status != "no_data":
+            return False
+        data = result.data if isinstance(result.data, dict) else {}
+        # Do not freeze transient failures (rate limits, partial/error results).
+        if data.get("rate_limited") or data.get("errors") or data.get("partial"):
+            return False
+        return True
+
     def _phase1_tasks(self, identifier: str, identifier_type: str, client):
         tasks = []
         if identifier_type == "email":
+            engines = settings.email_reg_engine_list()
+            if "user-scanner" in engines:
+                tasks.append(("user-scanner", "email",
+                              lambda: user_scanner_collector.collect(identifier, "email")))
+            if "holehe" in engines:
+                tasks.append(("holehe", "email",
+                              lambda: holehe_collector.collect(identifier)))
             tasks += [
-                ("holehe", holehe_collector.collect(identifier)),
-                ("emailrep", emailrep_collector.collect(identifier, client)),
-                ("ghunt", ghunt_collector.collect(identifier)),
+                ("emailrep", "email", lambda: emailrep_collector.collect(identifier, client)),
+                ("gravatar", "email", lambda: gravatar_collector.collect(identifier, client)),
+                ("ghunt", "email", lambda: ghunt_collector.collect(identifier)),
+                ("leakcheck", "leak",
+                 lambda: leakcheck_collector.collect(identifier, "email", client)),
+                ("hudsonrock", "leak",
+                 lambda: hudsonrock_collector.collect(identifier, "email", client)),
+                ("intelx", "leak",
+                 lambda: intelx_collector.collect(identifier, "email", client)),
             ]
         elif identifier_type == "username":
-            tasks += [
-                ("maigret", maigret_collector.collect(identifier)),
-                ("github", github_collector.collect(identifier, client)),
-            ]
+            engines = settings.username_engine_list()
+            if "maigret" in engines:
+                tasks.append(("maigret", "username",
+                              lambda: maigret_collector.collect(identifier)))
+            if "sherlock" in engines:
+                tasks.append(("sherlock", "username",
+                              lambda: sherlock_collector.collect(identifier)))
+            tasks.append(("github", "username",
+                          lambda: github_collector.collect(identifier, client)))
+            tasks.append(("leakcheck", "leak",
+                          lambda: leakcheck_collector.collect(identifier, "username", client)))
+            tasks.append(("hudsonrock", "leak",
+                          lambda: hudsonrock_collector.collect(identifier, "username", client)))
+        elif identifier_type == "domain":
+            tasks.append(("domain", "domain",
+                          lambda: domain_collector.collect(identifier, "domain", client)))
         elif identifier_type == "phone":
+            engines = settings.phone_reg_engine_list()
+            if "gophoner" in engines:
+                tasks.append(("gophoner", "phone",
+                              lambda: gophoner_collector.collect(identifier, "phone")))
             tasks += [
-                ("numverify", numverify_collector.collect(identifier, client)),
-                ("phoneinfoga", phoneinfoga_collector.collect(identifier)),
+                ("numverify", "phone", lambda: numverify_collector.collect(identifier, client)),
+                ("phoneinfoga", "phone", lambda: phoneinfoga_collector.collect(identifier)),
+                ("leakcheck", "leak",
+                 lambda: leakcheck_collector.collect(identifier, "phone", client)),
+                ("intelx", "leak",
+                 lambda: intelx_collector.collect(identifier, "phone", client)),
             ]
 
-        # General web search for every type (skips itself if no API key).
-        tasks.append(("serpapi", serpapi_collector.collect(identifier, identifier_type, client)))
+        # General web search for every type (each skips itself if not configured).
+        tasks.append(("serpapi", "search",
+                      lambda: serpapi_collector.collect(identifier, identifier_type, client)))
+        tasks.append(("searxng", "search",
+                      lambda: searxng_collector.collect(identifier, identifier_type, client)))
         return tasks
+
+    async def _maybe_email_fallback(self, identifier: str,
+                                    results: List[CollectorResult],
+                                    progress) -> List[CollectorResult]:
+        """Run holehe only when the primary email engine is unavailable/failed."""
+        engines = settings.email_reg_engine_list()
+        if "user-scanner" not in engines or "holehe" in engines:
+            return results
+        if "holehe" not in settings.email_reg_fallback_list():
+            return results
+        primary = next((r for r in results if r.source == "user-scanner"), None)
+        if primary is None or primary.status not in ("skipped", "error"):
+            return results
+        fallback = await self._run_cached(
+            "holehe", "email", identifier,
+            lambda: holehe_collector.collect(identifier),
+            progress, "email",
+        )
+        return results + [fallback]
 
     # ------------------------------------------------------------------ #
     # Result processing
@@ -147,10 +267,13 @@ class OsintAgent:
         for r in results:
             if not isinstance(r.data, dict):
                 continue
-            if r.source == "maigret":
+            if r.source in ("maigret", "sherlock"):
                 names += [a.get("site") for a in r.data.get("accounts", []) if a.get("site")]
-            elif r.source == "holehe":
-                names += r.data.get("registered_on", [])
+            elif r.source in ("holehe", "user-scanner", "gophoner"):
+                names += [
+                    h.get("site") if isinstance(h, dict) else str(h)
+                    for h in r.data.get("registered_on", [])
+                ]
             elif r.source == "github" and r.status == "ok":
                 names.append("GitHub")
         # de-dup, keep order
@@ -170,6 +293,7 @@ class OsintAgent:
                 "status": r.status,
                 "data": r.data,
                 "error": r.error,
+                "cached": r.cached,
             }
         return findings
 
@@ -245,8 +369,8 @@ async def main() -> None:
     import json
 
     parser = argparse.ArgumentParser(description="Osinterax - Person OSINT Agent")
-    parser.add_argument("identifier", help="username, email, phone or name to investigate")
-    parser.add_argument("--type", "-t", choices=["username", "email", "phone", "name"],
+    parser.add_argument("identifier", help="username, email, phone, domain or name to investigate")
+    parser.add_argument("--type", "-t", choices=["username", "email", "phone", "domain", "name"],
                         default="username", help="identifier type (default: username)")
     parser.add_argument("--output", "-o", choices=["summary", "json"], default="summary")
     args = parser.parse_args()

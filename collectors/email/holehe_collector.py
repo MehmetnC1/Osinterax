@@ -8,7 +8,6 @@ import shutil
 
 from collectors.base import CollectorResult, Timer
 from config import settings
-
 _LEGEND_MARKERS = ("Email used", "websites checked", "Twitter :", "Github :", "For BTC")
 
 
@@ -24,6 +23,8 @@ async def collect(email: str) -> CollectorResult:
             duration_ms=timer.elapsed_ms(),
         )
 
+    proxy = settings.pick_proxy() if settings.has_proxy() else ""
+
     cmd = [
         binary, email,
         "--no-color", "--no-clear", "-NP",
@@ -34,6 +35,7 @@ async def collect(email: str) -> CollectorResult:
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=settings.proxy_env(proxy),
         )
         out, _err = await asyncio.wait_for(
             proc.communicate(), timeout=settings.holehe_timeout + 40

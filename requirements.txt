@@ -4,13 +4,25 @@ uvicorn[standard]>=0.27
 pydantic>=2.0
 httpx>=0.27
 
+# Domain / pivot helpers
+dnspython>=2.8
+tldextract>=3.1
+phonenumbers>=8.12
+
 # OSINT engines (CLI tools wrapped by collectors)
 holehe>=1.61
 maigret>=0.6.7
 
-# Optional external binaries (install separately, collectors skip if absent):
+# Optional external binaries / services (collectors skip gracefully if absent):
+#   - user-scanner (email registration): pipx install user-scanner
+#   - gophoner (phone registration): ./scripts/gophoner_install.sh
 #   - phoneinfoga (Go): https://github.com/sundowndev/phoneinfoga
-#   - ghunt (Google cookies): https://github.com/mxrch/GHunt
+#   - ghunt (Google cookies): pipx install ghunt; ghunt login
+#   - sherlock: pipx install sherlock-project
+#   - SearXNG (Docker, self-host): ./scripts/searxng_up.sh
+#   - SpiderFoot (optional slow deep scan): ./scripts/spiderfoot_deep.sh
+#   - LeakCheck / Hudson Rock: HTTP APIs, no extra dependency.
+#   - IntelX: HTTP API, free key from https://intelx.io/account?tab=developer
 
 # CLI
 rich>=13.0

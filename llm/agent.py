@@ -10,17 +10,21 @@ import json
 import re
 from typing import AsyncIterator, Optional
 
+import tldextract
+
 from config import settings
 from agent import OsintAgent
+from pivot_engine import PivotConfig, PivotEngine
 from reporter import OSINTReport
 from llm.ollama_client import OllamaClient
 from llm.prompts import (
     build_planner_messages,
     build_synth_messages,
+    build_pivot_synth_messages,
     build_chat_messages,
 )
 
-VALID_TYPES = {"username", "email", "phone", "name"}
+VALID_TYPES = {"username", "email", "phone", "domain", "name"}
 
 _NAME_HINTS = ("isim", "ismi", "ismini", "adı", "adi", "adını", "adini",
                "adlı", "adli", "isimli", "kişi", "kisi", "kim")
@@ -28,6 +32,11 @@ _USERNAME_HINTS = ("kullanici", "kullanıcı", "username", "hesap", "profil", "p
 _FOLLOWUP_HINTS = ("hakkinda", "hakkında", "daha", "fazla", "risk", "neden",
                    "nasil", "nasıl", "nerede", "peki", "ayrica", "ayrıca",
                    "detay", "baska", "başka", "kim bu")
+_PIVOT_HINTS = (
+    "pivot", "uctan uca", "uçtan uca", "derin tarama", "zincir", "zincirle",
+    "tum hesaplar", "tüm hesaplar", "tum veri", "tüm veri", "iliskili",
+    "ilişkili", "baglantili", "bağlantılı", "deep scan",
+)
 _STOPWORDS = {
     "ismini", "ismi", "isim", "adi", "adı", "adini", "adını", "adlı", "adli",
     "isimli", "arastir", "araştır", "araştir", "bul", "hakkinda", "hakkında",
@@ -86,6 +95,10 @@ def infer_type(target: str) -> str:
     digits = sum(c.isdigit() for c in t)
     if t.startswith("+") or (digits and digits / max(len(t), 1) >= 0.4):
         return "phone"
+    if " " not in t and "." in t:
+        ext = tldextract.extract(t)
+        if ext.domain and ext.suffix:
+            return "domain"
     if " " in t and all(c.isalpha() or c.isspace() for c in t):
         return "name"
     return "username"
@@ -97,6 +110,7 @@ class LlmAgent:
         self.osint = OsintAgent()
         self.history: list = []
         self.last_report: Optional[OSINTReport] = None
+        self.last_pivot = None
         self.name_base: Optional[str] = None
         self.name_clues: list = []
 
@@ -136,6 +150,16 @@ class LlmAgent:
                 plan["action"] = "scan"
                 if plan.get("target_type") is None:
                     plan["target_type"] = infer_type(plan["target"])
+            # Deterministic override: explicit chain/deep-scan language wins.
+            low = user_text.lower()
+            if plan["action"] == "scan" and plan.get("target") and any(
+                hint in low for hint in _PIVOT_HINTS
+            ):
+                plan["action"] = "pivot"
+            # Pivoting from an ambiguous name is unsafe; list candidates first.
+            if plan["action"] == "pivot" and plan.get("target_type") == "name":
+                plan["action"] = "scan"
+                plan["reason"] = "name"
         return plan
 
     @staticmethod
@@ -152,8 +176,10 @@ class LlmAgent:
                     obj = {}
 
         action = str(obj.get("action", "")).strip().lower()
-        if action not in ("scan", "followup", "chat"):
-            if any(k in action for k in ("osint", "scan", "tarama", "topla", "araştır", "arastir")):
+        if action not in ("scan", "pivot", "followup", "chat"):
+            if any(k in action for k in ("pivot", "deep", "derin", "zincir")):
+                action = "pivot"
+            elif any(k in action for k in ("osint", "scan", "tarama", "topla", "araştır", "arastir")):
                 action = "scan"
             else:
                 action = "chat"
@@ -164,16 +190,19 @@ class LlmAgent:
         ttype = obj.get("target_type")
         if ttype not in VALID_TYPES:
             ttype = None
-        if action == "scan" and target and ttype is None:
+        if action in ("scan", "pivot") and target and ttype is None:
             ttype = infer_type(target)
+        if action == "pivot" and ttype == "name":
+            action = "scan"
 
         return {"action": action, "target": target, "target_type": ttype,
                 "reason": obj.get("reason", "")}
 
     # ------------------------------------------------------------------ #
-    async def execute(self, plan: dict) -> Optional[OSINTReport]:
-        """Run the deterministic OSINT pipeline for scan plans."""
-        if plan.get("action") != "scan" or not plan.get("target"):
+    async def execute(self, plan: dict):
+        """Run the deterministic OSINT pipeline or a bounded pivot scan."""
+        action = plan.get("action")
+        if action not in ("scan", "pivot") or not plan.get("target"):
             return None
         ttype = plan.get("target_type") or infer_type(plan["target"])
         if ttype == "name":
@@ -183,14 +212,35 @@ class LlmAgent:
         else:
             self.name_base = None
             self.name_clues = []
+
+        if action == "pivot":
+            config = PivotConfig(
+                max_depth=settings.pivot_max_depth,
+                max_nodes=settings.pivot_max_nodes,
+                max_seconds=settings.pivot_max_seconds,
+                max_usernames=settings.pivot_max_usernames,
+                max_emails=settings.pivot_max_emails,
+                max_phones=settings.pivot_max_phones,
+                max_domains=settings.pivot_max_domains,
+            )
+            pivot = await PivotEngine(agent=self.osint, config=config).run(
+                plan["target"], ttype,
+            )
+            self.last_pivot = pivot
+            self.last_report = None
+            return pivot
+
         report = await self.osint.process_identifier(plan["target"], ttype)
         self.last_report = report
+        self.last_pivot = None
         return report
 
     # ------------------------------------------------------------------ #
     async def respond(self, user_text: str, plan: dict) -> AsyncIterator[str]:
         """Stream the grounded Turkish answer."""
-        if self.last_report is not None and plan.get("action") in ("scan", "followup"):
+        if self.last_pivot is not None and plan.get("action") in ("pivot", "followup"):
+            messages = build_pivot_synth_messages(user_text, self.last_pivot, self.history)
+        elif self.last_report is not None and plan.get("action") in ("scan", "followup"):
             messages = build_synth_messages(user_text, self.last_report, self.history)
         else:
             messages = build_chat_messages(user_text, self.history)
@@ -206,10 +256,15 @@ class LlmAgent:
     def reset(self) -> None:
         self.history = []
         self.last_report = None
+        self.last_pivot = None
         self.name_base = None
         self.name_clues = []
 
     def save_last_report(self, path: str) -> bool:
+        if self.last_pivot is not None:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self.last_pivot.to_json())
+            return True
         if self.last_report is None:
             return False
         with open(path, "w", encoding="utf-8") as fh:

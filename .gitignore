@@ -20,3 +20,7 @@ ENV
 
 # Env files
 .env
+
+# Runtime cache / local secrets
+.cache/
+scripts/searxng/.secret_key
